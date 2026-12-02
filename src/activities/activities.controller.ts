@@ -25,6 +25,7 @@ import { ActivitiesService } from './activities.service';
 import { CreateActivityDto } from './dto/create-activity.dto';
 import { FilterActivitiesDto } from './dto/filter-activities.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
+import { UpdateProgressDto } from './dto/update-progress.dto';
 
 @ApiTags('Activities')
 @ApiBearerAuth()
@@ -105,6 +106,32 @@ export class ActivitiesController {
     @CurrentUser('id') userId: string,
   ) {
     return this.activitiesService.deleteActivity(activityId, userId);
+  }
+
+  @Patch(':id/progress')
+  @ApiOperation({
+    summary: 'Update quantitative counter progress for an activity',
+    description:
+      'Applies a signed delta to a COUNTER activity, awards micro-milestone bonus XP at 25/50/75%, and completes the activity automatically when targetValue is reached.',
+  })
+  @ApiParam({ name: 'id', description: 'Activity UUID' })
+  @ApiResponse({ status: 200, description: 'Counter progress updated' })
+  @ApiResponse({
+    status: 400,
+    description: 'Activity is not in COUNTER mode or is already completed',
+  })
+  @ApiResponse({ status: 403, description: 'Access denied to this activity' })
+  @ApiResponse({ status: 404, description: 'Activity not found' })
+  async updateCounterProgress(
+    @Param('id', ParseUUIDPipe) activityId: string,
+    @CurrentUser('id') userId: string,
+    @Body() dto: UpdateProgressDto,
+  ) {
+    return this.activitiesService.updateCounterProgress(
+      userId,
+      activityId,
+      dto,
+    );
   }
 
   @Post(':id/complete')

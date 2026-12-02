@@ -10,6 +10,7 @@ import {
   ActivityStatus,
   ActivityType,
   RecurrencePattern,
+  TrackingMode,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActivitiesService } from './activities.service';
@@ -119,21 +120,82 @@ describe('ActivitiesService Unit Tests', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.clearAllMocks();
   });
 
   describe('createActivity', () => {
     it('should create an activity with priority-calculated rewards if omitted', async () => {
-      prisma.activity.create.mockResolvedValue(mockSingleActivity);
+      prisma.projectMember.findUnique.mockResolvedValue({
+        projectId: 'project-uuid-1',
+        userId: 'user-uuid-1',
+        role: 'OWNER',
+      });
+      prisma.activity.create.mockResolvedValue({
+        ...mockSingleActivity,
+        projectId: 'project-uuid-1',
+      });
 
       const result = await service.createActivity('user-uuid-1', {
         title: 'Deploy to Production',
         priority: ActivityPriority.HIGH,
+        projectId: 'project-uuid-1',
       });
 
       expect(prisma.activity.create).toHaveBeenCalled();
       expect(result.id).toBe('act-single-1');
+      expect(result.projectId).toBe('project-uuid-1');
       expect(result.status).toBe('PENDING');
+    });
+
+    it('should create an independent quantitative COUNTER activity without projectId', async () => {
+      const mockCounterActivity = {
+        ...mockSingleActivity,
+        id: 'act-counter-1',
+        title: 'Beber agua',
+        projectId: null,
+        trackingMode: TrackingMode.COUNTER,
+        targetValue: 8,
+        currentValue: 0,
+        unit: 'vasos',
+        stepValue: 1,
+        category: 'Salud',
+      };
+      prisma.activity.create.mockResolvedValue(mockCounterActivity);
+
+      const result = await service.createActivity('user-uuid-1', {
+        title: 'Beber agua',
+        trackingMode: TrackingMode.COUNTER,
+        targetValue: 8,
+        unit: 'vasos',
+        stepValue: 1,
+        category: 'Salud',
+      });
+
+      expect(prisma.projectMember.findUnique).not.toHaveBeenCalled();
+      expect(prisma.activity.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            projectId: null,
+            trackingMode: TrackingMode.COUNTER,
+            targetValue: 8,
+            unit: 'vasos',
+            stepValue: 1,
+            category: 'Salud',
+          }),
+        }),
+      );
+      expect(result.trackingMode).toBe(TrackingMode.COUNTER);
+      expect(result.targetValue).toBe(8);
+    });
+
+    it('should reject creating a COUNTER activity without a positive targetValue', async () => {
+      await expect(
+        service.createActivity('user-uuid-1', {
+          title: 'Invalid Counter',
+          trackingMode: TrackingMode.COUNTER,
+        }),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('should verify project membership when projectId is provided', async () => {
@@ -149,7 +211,8 @@ describe('ActivitiesService Unit Tests', () => {
   });
 
   describe('completeActivity (Gamification Star Endpoint)', () => {
-    it('should complete a SINGLE activity, award rewards and set status to COMPLETED', async () => {
+    it('should complete a SINGLE activity, award rewards (non-critical) and set status to COMPLETED', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5);
       prisma.activity.findUnique.mockResolvedValue(mockSingleActivity);
       prisma.user.findUnique.mockResolvedValue(mockUser);
       prisma.activityLog.findFirst.mockResolvedValue(null);
@@ -157,8 +220,8 @@ describe('ActivitiesService Unit Tests', () => {
         id: 'log-1',
         activityId: 'act-single-1',
         userId: 'user-uuid-1',
-        xpEarned: 75,
-        coinsEarned: 25,
+        xpEarned: 79,
+        coinsEarned: 26,
         streakBonusApplied: false,
       });
       prisma.activity.update.mockResolvedValue({
@@ -181,6 +244,9 @@ describe('ActivitiesService Unit Tests', () => {
       // With streak = 1, multiplier = 1.05 -> round(75 * 1.05) = 79, round(25 * 1.05) = 26
       expect(result.rewards.xpEarned).toBe(79);
       expect(result.rewards.coinsEarned).toBe(26);
+      expect(result.isCriticalBonus).toBe(false);
+      expect(result.criticalBonusXp).toBe(0);
+      expect(result.criticalBonusCoins).toBe(0);
       expect(result.reward.xpGained).toBe(79);
       expect(result.reward.coinsGained).toBe(26);
       expect(result.updatedStats.xp).toBe(79);
@@ -188,6 +254,51 @@ describe('ActivitiesService Unit Tests', () => {
       expect(result.updatedUser.xp).toBe(79);
       expect(result.updatedUser.level).toBe(1);
       expect(result.userStats.progressToNextLevelPercent).toBeDefined();
+    });
+
+    it('should apply Dopamine critical bonus when random roll triggers critical threshold', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.05);
+      prisma.activity.findUnique.mockResolvedValue(mockSingleActivity);
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      prisma.activityLog.findFirst.mockResolvedValue(null);
+      // base with streak 1: xp = 79, coins = 26 -> critical bonusXp = round(79*0.3) = 24, bonusCoins = round(26*0.3) = 8
+      prisma.activityLog.create.mockResolvedValue({
+        id: 'log-crit',
+        activityId: 'act-single-1',
+        userId: 'user-uuid-1',
+        xpEarned: 103,
+        coinsEarned: 34,
+        streakBonusApplied: false,
+      });
+      prisma.activity.update.mockResolvedValue({
+        ...mockSingleActivity,
+        status: 'COMPLETED',
+      });
+      prisma.user.update.mockResolvedValue({
+        ...mockUser,
+        xp: 103,
+        coins: 34,
+        level: 2,
+        currentStreak: 1,
+        longestStreak: 1,
+      });
+      prisma.activityLog.count.mockResolvedValue(1);
+
+      const result = await service.completeActivity('act-single-1', 'user-uuid-1');
+
+      expect(result.isCriticalBonus).toBe(true);
+      expect(result.criticalBonusXp).toBe(24);
+      expect(result.criticalBonusCoins).toBe(8);
+      expect(result.rewards.xpEarned).toBe(103);
+      expect(result.rewards.coinsEarned).toBe(34);
+      expect(prisma.activityLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            xpEarned: 103,
+            coinsEarned: 34,
+          }),
+        }),
+      );
     });
 
     it('should reject completing an already COMPLETED SINGLE activity', async () => {
@@ -284,8 +395,14 @@ describe('ActivitiesService Unit Tests', () => {
     });
 
     it('should clamp excessive xpReward to priority ceiling on createActivity', async () => {
+      prisma.projectMember.findUnique.mockResolvedValue({
+        projectId: 'project-uuid-1',
+        userId: 'user-uuid-1',
+        role: 'OWNER',
+      });
       prisma.activity.create.mockResolvedValue({
         ...mockSingleActivity,
+        projectId: 'project-uuid-1',
         priority: ActivityPriority.LOW,
         xpReward: 50,
         coinReward: 30,
@@ -294,6 +411,7 @@ describe('ActivitiesService Unit Tests', () => {
       await service.createActivity('user-uuid-1', {
         title: 'Low Priority Farm Attempt',
         priority: ActivityPriority.LOW,
+        projectId: 'project-uuid-1',
         xpReward: 500,
         coinReward: 250,
       });
@@ -306,6 +424,176 @@ describe('ActivitiesService Unit Tests', () => {
           }),
         }),
       );
+    });
+  });
+
+  describe('updateCounterProgress (Quantitative Counter Activities)', () => {
+    const mockCounterActivity = {
+      ...mockSingleActivity,
+      id: 'act-counter-1',
+      title: 'Leer libro técnico',
+      type: ActivityType.SINGLE,
+      status: ActivityStatus.PENDING,
+      trackingMode: TrackingMode.COUNTER,
+      targetValue: 100,
+      currentValue: 20,
+      unit: 'páginas',
+      stepValue: 10,
+      xpReward: 50,
+      coinReward: 15,
+    };
+
+    it('should update counter progress, award micro-milestone XP when crossing 25% and 50%, without completing', async () => {
+      prisma.activity.findUnique.mockResolvedValue(mockCounterActivity);
+      prisma.activity.update.mockResolvedValue({
+        ...mockCounterActivity,
+        currentValue: 55,
+        status: ActivityStatus.IN_PROGRESS,
+      });
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      prisma.user.update.mockResolvedValue({ ...mockUser, xp: 10, level: 1 });
+
+      const result = await service.updateCounterProgress(
+        'user-uuid-1',
+        'act-counter-1',
+        { delta: 35 },
+      );
+
+      expect(result.completedResult).toBeNull();
+      expect(result.progress.nextValue).toBe(55);
+      expect(result.progress.crossedMilestones).toEqual([25, 50]);
+      expect(result.milestoneBonusXp).toBe(10);
+      expect(result.activity.status).toBe(ActivityStatus.IN_PROGRESS);
+      expect(prisma.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'user-uuid-1' },
+          data: expect.objectContaining({ xp: 10 }),
+        }),
+      );
+    });
+
+    it('should auto-complete a SINGLE COUNTER activity when reaching targetValue and include milestone + critical bonus', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5);
+      prisma.activity.findUnique.mockResolvedValue({
+        ...mockCounterActivity,
+        currentValue: 70,
+        status: ActivityStatus.IN_PROGRESS,
+      });
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      prisma.activityLog.findFirst.mockResolvedValue(null);
+      prisma.activityLog.create.mockResolvedValue({
+        id: 'log-counter-1',
+        activityId: 'act-counter-1',
+        userId: 'user-uuid-1',
+        xpEarned: 58,
+        coinsEarned: 16,
+        streakBonusApplied: false,
+      });
+      prisma.activity.update.mockResolvedValue({
+        ...mockCounterActivity,
+        currentValue: 100,
+        status: ActivityStatus.COMPLETED,
+      });
+      prisma.user.update.mockResolvedValue({
+        ...mockUser,
+        xp: 58,
+        coins: 16,
+        level: 1,
+        currentStreak: 1,
+        longestStreak: 1,
+      });
+      prisma.activityLog.count.mockResolvedValue(1);
+
+      const result = await service.updateCounterProgress(
+        'user-uuid-1',
+        'act-counter-1',
+        { delta: 30 },
+      );
+
+      // 70 -> 100 crosses 75% (+5 XP), plus base 50 * 1.05 = 53 => 58 XP total
+      expect(result.progress.isCompleted).toBe(true);
+      expect(result.milestoneBonusXp).toBe(5);
+      expect(result.completedResult).not.toBeNull();
+      expect(result.completedResult?.rewards.xpEarned).toBe(58);
+      expect(result.activity.status).toBe(ActivityStatus.COMPLETED);
+      expect(result.activity.currentValue).toBe(100);
+    });
+
+    it('should reset currentValue to 0 and keep status PENDING when a RECURRING COUNTER completes', async () => {
+      jest.spyOn(Math, 'random').mockReturnValue(0.5);
+      const recurringCounter = {
+        ...mockRecurringActivity,
+        id: 'act-rec-counter-1',
+        trackingMode: TrackingMode.COUNTER,
+        targetValue: 8,
+        currentValue: 7,
+      };
+      prisma.activity.findUnique.mockResolvedValue(recurringCounter);
+      prisma.user.findUnique.mockResolvedValue(mockUser);
+      prisma.activityLog.findFirst.mockResolvedValue(null);
+      prisma.activityLog.create.mockResolvedValue({
+        id: 'log-rec-counter',
+        activityId: 'act-rec-counter-1',
+        userId: 'user-uuid-1',
+        xpEarned: 53,
+        coinsEarned: 16,
+        streakBonusApplied: false,
+      });
+      prisma.activity.update.mockResolvedValue({
+        ...recurringCounter,
+        currentValue: 0,
+        status: ActivityStatus.PENDING,
+      });
+      prisma.user.update.mockResolvedValue({
+        ...mockUser,
+        xp: 53,
+        coins: 16,
+        level: 1,
+        currentStreak: 1,
+        longestStreak: 1,
+      });
+      prisma.activityLog.count.mockResolvedValue(1);
+
+      const result = await service.updateCounterProgress(
+        'user-uuid-1',
+        'act-rec-counter-1',
+        { delta: 1 },
+      );
+
+      expect(result.progress.isCompleted).toBe(true);
+      expect(prisma.activity.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            currentValue: 0,
+            status: 'PENDING',
+          }),
+        }),
+      );
+      expect(result.activity.currentValue).toBe(0);
+    });
+
+    it('should reject updateCounterProgress on a non-COUNTER activity', async () => {
+      prisma.activity.findUnique.mockResolvedValue({
+        ...mockSingleActivity,
+        trackingMode: TrackingMode.CHECKLIST,
+        targetValue: null,
+      });
+
+      await expect(
+        service.updateCounterProgress('user-uuid-1', 'act-single-1', {
+          delta: 1,
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should block IDOR on updateCounterProgress for unauthorized user', async () => {
+      prisma.activity.findUnique.mockResolvedValue(mockCounterActivity);
+
+      await expect(
+        service.updateCounterProgress('intruder-uuid', 'act-counter-1', {
+          delta: 5,
+        }),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

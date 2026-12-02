@@ -54,6 +54,24 @@ enum RewardType {
   FRAME
 }
 
+enum TrackingMode {
+  CHECKLIST
+  COUNTER
+}
+
+enum FocusSessionStatus {
+  ACTIVE
+  COMPLETED
+  ABANDONED
+}
+
+enum AchievementBranch {
+  DOPAMINE
+  NORADRENALINE
+  GABA
+  MASTERY
+}
+
 // ==========================================
 // MODELS
 // ==========================================
@@ -68,8 +86,12 @@ model User {
   level           Int           @default(1)
   currentStreak   Int           @default(0)
   longestStreak   Int           @default(0)
-  coins           Int           @default(0)
-  equippedThemeId String?
+  coins                 Int           @default(0)
+  restShields           Int           @default(1)
+  lastRestShieldUsedAt  DateTime?
+  zenSessionsCompleted  Int           @default(0)
+  focusMinutesTotal     Int           @default(0)
+  equippedThemeId       String?
   equippedMedalId String?
   equippedFrameId String?
   equippedTitleId String?
@@ -93,6 +115,8 @@ model User {
 
   // Gamification unlock relations
   unlockedItems   UserUnlock[]
+  focusSessions   FocusSession[]
+  achievements    UserAchievement[]
 
   @@map("users")
 }
@@ -141,6 +165,12 @@ model Activity {
   xpReward           Int               @default(50)
   coinReward         Int               @default(10)
   dueDate            DateTime?
+  trackingMode       TrackingMode      @default(CHECKLIST)
+  targetValue        Int?
+  currentValue       Int               @default(0)
+  unit               String?
+  stepValue          Int               @default(1)
+  category           String?
   projectId          String?
   creatorId          String
   assigneeId         String?
@@ -151,6 +181,7 @@ model Activity {
   creator            User              @relation("ActivityCreator", fields: [creatorId], references: [id], onDelete: Cascade)
   assignee           User?             @relation("ActivityAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   logs               ActivityLog[]
+  focusSessions      FocusSession[]
 
   @@map("activities")
 }
@@ -202,4 +233,55 @@ model UserUnlock {
 
   @@unique([userId, itemId])
   @@map("user_unlocks")
+}
+
+model FocusSession {
+  id             String             @id @default(uuid())
+  userId         String
+  activityId     String?
+  plannedMinutes Int
+  actualMinutes  Int                @default(0)
+  status         FocusSessionStatus @default(ACTIVE)
+  bonusXp        Int                @default(0)
+  startedAt      DateTime           @default(now())
+  completedAt    DateTime?
+
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activity       Activity?          @relation(fields: [activityId], references: [id], onDelete: SetNull)
+
+  @@map("focus_sessions")
+}
+
+model AchievementNode {
+  id               String            @id @default(uuid())
+  code             String            @unique
+  branch           AchievementBranch
+  tier             Int
+  title            String
+  description      String
+  iconName         String
+  metricKey        String
+  targetValue      Int
+  xpReward         Int
+  coinReward       Int
+  parentCode       String?
+  positionX        Int
+  positionY        Int
+
+  userAchievements UserAchievement[]
+
+  @@map("achievement_nodes")
+}
+
+model UserAchievement {
+  id        String          @id @default(uuid())
+  userId    String
+  nodeId    String
+  claimedAt DateTime        @default(now())
+
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  node      AchievementNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, nodeId])
+  @@map("user_achievements")
 }

@@ -3,9 +3,9 @@ import {
   ActivityPriority,
   ActivityType,
   RecurrencePattern,
+  TrackingMode,
 } from '@prisma/client';
 import {
-  IsBoolean,
   IsDateString,
   IsEnum,
   IsInt,
@@ -14,6 +14,7 @@ import {
   IsString,
   IsUUID,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 
@@ -102,10 +103,13 @@ export class CreateActivityDto {
 
   @ApiPropertyOptional({
     example: '550e8400-e29b-41d4-a716-446655440000',
-    description: 'Project UUID if this activity is tied to a collaborative/individual project',
+    description:
+      'Optional Project UUID to which this activity belongs. Omit to create an independent personal activity.',
   })
-  @IsUUID()
   @IsOptional()
+  @IsUUID(undefined, {
+    message: 'El identificador del proyecto debe ser un UUID válido',
+  })
   projectId?: string;
 
   @ApiPropertyOptional({
@@ -115,4 +119,53 @@ export class CreateActivityDto {
   @IsUUID()
   @IsOptional()
   assigneeId?: string;
+
+  @ApiPropertyOptional({
+    enum: TrackingMode,
+    example: TrackingMode.CHECKLIST,
+    default: TrackingMode.CHECKLIST,
+    description: 'Tracking mode: CHECKLIST (binary) or COUNTER (quantitative goal)',
+  })
+  @IsOptional()
+  @IsEnum(TrackingMode)
+  trackingMode?: TrackingMode;
+
+  @ApiPropertyOptional({
+    example: 8,
+    description: 'Target value required when trackingMode is COUNTER (1 to 1,000,000)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1000000)
+  targetValue?: number;
+
+  @ApiPropertyOptional({
+    example: 'vasos',
+    description: 'Measurement unit for COUNTER activities (max 30 characters)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  unit?: string;
+
+  @ApiPropertyOptional({
+    example: 1,
+    default: 1,
+    description: 'Default step increment for COUNTER activities (1 to 100,000)',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  stepValue?: number;
+
+  @ApiPropertyOptional({
+    example: 'Salud',
+    description: 'Optional category tag for the activity (max 40 characters)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  category?: string;
 }

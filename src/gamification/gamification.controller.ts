@@ -77,22 +77,32 @@ export class GamificationController {
 
   @Get('leaderboard')
   @ApiOperation({
-    summary: 'Get player leaderboard ranking',
+    summary: 'Get player leaderboard ranking with leagues and rival standing',
     description:
-      'Returns top players ordered by XP and active streak, optionally filtered by projectId (requires project membership).',
+      'Returns top players ordered by all-time or weekly XP with league tiers and current user standing, optionally filtered by projectId (requires project membership).',
   })
   @ApiQuery({
     name: 'projectId',
     required: false,
     description: 'Optional Project UUID to filter project-specific rankings',
   })
-  @ApiResponse({ status: 200, description: 'Leaderboard ranked users' })
+  @ApiQuery({
+    name: 'period',
+    required: false,
+    enum: ['all', 'weekly'],
+    description: "Leaderboard period: 'all' (default) or 'weekly' (last 7 days)",
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Leaderboard ranked users with leagues and user standing',
+  })
   @ApiResponse({ status: 403, description: 'Not a member of the requested project' })
   async getLeaderboard(
     @CurrentUser('id') userId: string,
     @Query('projectId', new ParseUUIDPipe({ optional: true }))
     projectId?: string,
+    @Query('period') period?: 'all' | 'weekly',
   ) {
-    return this.gamificationService.getLeaderboard(projectId, userId);
+    return this.gamificationService.getLeaderboard(userId, projectId, period);
   }
 }

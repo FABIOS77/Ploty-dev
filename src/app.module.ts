@@ -4,6 +4,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ActivitiesModule } from './activities/activities.module';
 import { AuthModule } from './auth/auth.module';
 import { GamificationModule } from './gamification/gamification.module';
+import { NeuroModule } from './neuro/neuro.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ProjectsModule } from './projects/projects.module';
 import { ReportsModule } from './reports/reports.module';
@@ -23,6 +24,7 @@ import { UsersModule } from './users/users.module';
     ProjectsModule,
     ActivitiesModule,
     GamificationModule,
+    NeuroModule,
     ReportsModule,
   ],
   providers: [

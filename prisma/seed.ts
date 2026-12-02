@@ -2,6 +2,7 @@ import * as dotenv from 'dotenv';
 dotenv.config();
 
 import {
+  AchievementBranch,
   ActivityPriority,
   ActivityStatus,
   ActivityType,
@@ -9,6 +10,7 @@ import {
   ProjectRole,
   RecurrencePattern,
   RewardType,
+  TrackingMode,
 } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 
@@ -203,6 +205,9 @@ async function main() {
       coins: 480,
       currentStreak: 5,
       longestStreak: 9,
+      restShields: 2,
+      zenSessionsCompleted: 2,
+      focusMinutesTotal: 45,
       equippedThemeId: itemsByCode['THEME_DEFAULT'].id,
       equippedMedalId: itemsByCode['MEDAL_STREAK_3'].id,
       equippedFrameId: itemsByCode['FRAME_PLASMA_RING'].id,
@@ -217,6 +222,9 @@ async function main() {
       coins: 480,
       currentStreak: 5,
       longestStreak: 9,
+      restShields: 2,
+      zenSessionsCompleted: 2,
+      focusMinutesTotal: 45,
       equippedThemeId: itemsByCode['THEME_DEFAULT'].id,
       equippedMedalId: itemsByCode['MEDAL_STREAK_3'].id,
       equippedFrameId: itemsByCode['FRAME_PLASMA_RING'].id,
@@ -533,6 +541,336 @@ async function main() {
   }
 
   console.log(`✅ Activities seeded (${activitySpecs.length} activities)`);
+
+  // 4.5. Seed Independent COUNTER Activities for demo@ploty.app (projectId: null, idempotent)
+  const counterActivitySpecs = [
+    {
+      title: 'Caminar 8,000 pasos',
+      description: 'Mantener actividad física diaria caminando al menos 8,000 pasos.',
+      type: ActivityType.RECURRING,
+      recurrence: RecurrencePattern.DAILY,
+      recurrenceInterval: 1,
+      status: ActivityStatus.IN_PROGRESS,
+      priority: ActivityPriority.MEDIUM,
+      xpReward: 60,
+      coinReward: 20,
+      dueDate: daysFromNow(0),
+      trackingMode: TrackingMode.COUNTER,
+      targetValue: 8000,
+      currentValue: 5000,
+      stepValue: 1000,
+      unit: 'pasos',
+      category: 'SALUD',
+      projectId: null,
+      creatorId: demoUser.id,
+      assigneeId: demoUser.id,
+    },
+    {
+      title: 'Leer 20 páginas',
+      description: 'Dedicar un bloque diario a la lectura enfocada de 20 páginas.',
+      type: ActivityType.RECURRING,
+      recurrence: RecurrencePattern.DAILY,
+      recurrenceInterval: 1,
+      status: ActivityStatus.IN_PROGRESS,
+      priority: ActivityPriority.HIGH,
+      xpReward: 70,
+      coinReward: 25,
+      dueDate: daysFromNow(0),
+      trackingMode: TrackingMode.COUNTER,
+      targetValue: 20,
+      currentValue: 10,
+      stepValue: 5,
+      unit: 'páginas',
+      category: 'ESTUDIO',
+      projectId: null,
+      creatorId: demoUser.id,
+      assigneeId: demoUser.id,
+    },
+    {
+      title: 'Beber 8 vasos de agua',
+      description: 'Mantener hidratación constante a lo largo de la jornada.',
+      type: ActivityType.RECURRING,
+      recurrence: RecurrencePattern.DAILY,
+      recurrenceInterval: 1,
+      status: ActivityStatus.IN_PROGRESS,
+      priority: ActivityPriority.MEDIUM,
+      xpReward: 40,
+      coinReward: 15,
+      dueDate: daysFromNow(0),
+      trackingMode: TrackingMode.COUNTER,
+      targetValue: 8,
+      currentValue: 4,
+      stepValue: 1,
+      unit: 'vasos',
+      category: 'BIENESTAR',
+      projectId: null,
+      creatorId: demoUser.id,
+      assigneeId: demoUser.id,
+    },
+    {
+      title: 'Ganar 3 partidas competitivas',
+      description: 'Practicar estrategia y enfoque en 3 partidas competitivas.',
+      type: ActivityType.SINGLE,
+      recurrence: RecurrencePattern.NONE,
+      recurrenceInterval: 1,
+      status: ActivityStatus.IN_PROGRESS,
+      priority: ActivityPriority.LOW,
+      xpReward: 50,
+      coinReward: 20,
+      dueDate: daysFromNow(3),
+      trackingMode: TrackingMode.COUNTER,
+      targetValue: 3,
+      currentValue: 1,
+      stepValue: 1,
+      unit: 'partidas',
+      category: 'HOBBIES',
+      projectId: null,
+      creatorId: demoUser.id,
+      assigneeId: demoUser.id,
+    },
+  ];
+
+  for (const spec of counterActivitySpecs) {
+    const existingCounter = await prisma.activity.findFirst({
+      where: {
+        title: spec.title,
+        projectId: null,
+        creatorId: demoUser.id,
+      },
+    });
+    if (!existingCounter) {
+      await prisma.activity.create({ data: spec });
+    }
+  }
+
+  console.log(
+    `✅ Independent COUNTER activities seeded (${counterActivitySpecs.length} activities)`,
+  );
+
+  // 4.6. Seed Achievement Tree (12 nodes across 4 branches x 3 tiers, idempotent via upsert by code)
+  const achievementNodes = [
+    // Rama DOPAMINE (positionX: 0)
+    {
+      code: 'DOP_1',
+      branch: AchievementBranch.DOPAMINE,
+      tier: 1,
+      parentCode: null,
+      title: 'Primer Impulso',
+      description:
+        'Completa tu primera actividad y enciende tu circuito de recompensa.',
+      iconName: 'solar:bolt-bold-duotone',
+      metricKey: 'activities_completed',
+      targetValue: 1,
+      xpReward: 50,
+      coinReward: 20,
+      positionX: 0,
+      positionY: 1,
+    },
+    {
+      code: 'DOP_2',
+      branch: AchievementBranch.DOPAMINE,
+      tier: 2,
+      parentCode: 'DOP_1',
+      title: 'Cazador de Metas',
+      description:
+        'Completa 2 actividades con contador incremental alcanzando su objetivo.',
+      iconName: 'solar:target-bold-duotone',
+      metricKey: 'counter_completed',
+      targetValue: 2,
+      xpReward: 120,
+      coinReward: 50,
+      positionX: 0,
+      positionY: 2,
+    },
+    {
+      code: 'DOP_3',
+      branch: AchievementBranch.DOPAMINE,
+      tier: 3,
+      parentCode: 'DOP_2',
+      title: 'Motor Imparable',
+      description:
+        'Completa 15 actividades en total y consolida tu ritmo diario de ejecución.',
+      iconName: 'solar:rocket-2-bold-duotone',
+      metricKey: 'activities_completed',
+      targetValue: 15,
+      xpReward: 250,
+      coinReward: 120,
+      positionX: 0,
+      positionY: 3,
+    },
+    // Rama NORADRENALINE (positionX: 1)
+    {
+      code: 'NOR_1',
+      branch: AchievementBranch.NORADRENALINE,
+      tier: 1,
+      parentCode: null,
+      title: 'Chispa de Enfoque',
+      description:
+        'Acumula 15 minutos en sesiones de enfoque profundo sin distracciones.',
+      iconName: 'solar:stopwatch-bold-duotone',
+      metricKey: 'focus_minutes',
+      targetValue: 15,
+      xpReward: 60,
+      coinReward: 25,
+      positionX: 1,
+      positionY: 1,
+    },
+    {
+      code: 'NOR_2',
+      branch: AchievementBranch.NORADRENALINE,
+      tier: 2,
+      parentCode: 'NOR_1',
+      title: 'Mente en Flujo',
+      description:
+        'Alcanza 60 minutos acumulados en sesiones de concentración sostenida.',
+      iconName: 'solar:flame-bold-duotone',
+      metricKey: 'focus_minutes',
+      targetValue: 60,
+      xpReward: 150,
+      coinReward: 60,
+      positionX: 1,
+      positionY: 2,
+    },
+    {
+      code: 'NOR_3',
+      branch: AchievementBranch.NORADRENALINE,
+      tier: 3,
+      parentCode: 'NOR_2',
+      title: 'Racha de Acero',
+      description:
+        'Mantén una racha activa durante 7 días consecutivos de disciplina constante.',
+      iconName: 'solar:crown-bold-duotone',
+      metricKey: 'streak_days',
+      targetValue: 7,
+      xpReward: 300,
+      coinReward: 150,
+      positionX: 1,
+      positionY: 3,
+    },
+    // Rama GABA (positionX: 2)
+    {
+      code: 'GAB_1',
+      branch: AchievementBranch.GABA,
+      tier: 1,
+      parentCode: null,
+      title: 'Respiro Consciente',
+      description:
+        'Completa tu primera sesión zen para regular el estrés y renovar tu enfoque.',
+      iconName: 'solar:leaf-bold-duotone',
+      metricKey: 'zen_sessions',
+      targetValue: 1,
+      xpReward: 40,
+      coinReward: 20,
+      positionX: 2,
+      positionY: 1,
+    },
+    {
+      code: 'GAB_2',
+      branch: AchievementBranch.GABA,
+      tier: 2,
+      parentCode: 'GAB_1',
+      title: 'Equilibrio Mental',
+      description:
+        'Completa 3 sesiones zen para fortalecer tu calma entre bloques de trabajo.',
+      iconName: 'solar:meditation-round-bold-duotone',
+      metricKey: 'zen_sessions',
+      targetValue: 3,
+      xpReward: 100,
+      coinReward: 45,
+      positionX: 2,
+      positionY: 2,
+    },
+    {
+      code: 'GAB_3',
+      branch: AchievementBranch.GABA,
+      tier: 3,
+      parentCode: 'GAB_2',
+      title: 'Maestro Sostenible',
+      description:
+        'Alcanza 7 sesiones zen completadas y domina una productividad saludable.',
+      iconName: 'solar:shield-check-bold-duotone',
+      metricKey: 'zen_sessions',
+      targetValue: 7,
+      xpReward: 220,
+      coinReward: 100,
+      positionX: 2,
+      positionY: 3,
+    },
+    // Rama MASTERY (positionX: 3)
+    {
+      code: 'MAS_1',
+      branch: AchievementBranch.MASTERY,
+      tier: 1,
+      parentCode: null,
+      title: 'Aprendiz Constante',
+      description:
+        'Alcanza el nivel 2 demostrando compromiso continuo con tus objetivos.',
+      iconName: 'solar:star-bold-duotone',
+      metricKey: 'level_reached',
+      targetValue: 2,
+      xpReward: 80,
+      coinReward: 30,
+      positionX: 3,
+      positionY: 1,
+    },
+    {
+      code: 'MAS_2',
+      branch: AchievementBranch.MASTERY,
+      tier: 2,
+      parentCode: 'MAS_1',
+      title: 'Estratega Ploty',
+      description:
+        'Alcanza el nivel 4 coordinando tus hábitos, sesiones de enfoque y proyectos.',
+      iconName: 'solar:medal-ribbons-star-bold-duotone',
+      metricKey: 'level_reached',
+      targetValue: 4,
+      xpReward: 180,
+      coinReward: 80,
+      positionX: 3,
+      positionY: 2,
+    },
+    {
+      code: 'MAS_3',
+      branch: AchievementBranch.MASTERY,
+      tier: 3,
+      parentCode: 'MAS_2',
+      title: 'Leyenda del Hábito',
+      description:
+        'Alcanza el nivel 6 y conságrate como referente máximo de constancia en Ploty.',
+      iconName: 'solar:cup-star-bold-duotone',
+      metricKey: 'level_reached',
+      targetValue: 6,
+      xpReward: 400,
+      coinReward: 200,
+      positionX: 3,
+      positionY: 3,
+    },
+  ];
+
+  for (const node of achievementNodes) {
+    await prisma.achievementNode.upsert({
+      where: { code: node.code },
+      update: {
+        branch: node.branch,
+        tier: node.tier,
+        parentCode: node.parentCode,
+        title: node.title,
+        description: node.description,
+        iconName: node.iconName,
+        metricKey: node.metricKey,
+        targetValue: node.targetValue,
+        xpReward: node.xpReward,
+        coinReward: node.coinReward,
+        positionX: node.positionX,
+        positionY: node.positionY,
+      },
+      create: node,
+    });
+  }
+
+  console.log(
+    `✅ Achievement tree seeded (${achievementNodes.length} nodes across 4 branches; demo user Tier 1 nodes kept unclaimed & claimable)`,
+  );
 
   // 5. Seed Historical ActivityLogs across the last 21 days (idempotent: only if demoUser has < 10 logs)
   const existingLogsCount = await prisma.activityLog.count({

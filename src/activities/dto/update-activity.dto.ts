@@ -4,6 +4,7 @@ import {
   ActivityStatus,
   ActivityType,
   RecurrencePattern,
+  TrackingMode,
 } from '@prisma/client';
 import {
   IsDateString,
@@ -13,6 +14,7 @@ import {
   IsString,
   IsUUID,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 
@@ -77,4 +79,35 @@ export class UpdateActivityDto {
   @IsOptional()
   @IsUUID()
   assigneeId?: string;
+
+  @ApiPropertyOptional({ enum: TrackingMode })
+  @IsOptional()
+  @IsEnum(TrackingMode)
+  trackingMode?: TrackingMode;
+
+  @ApiPropertyOptional({ example: 10 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1000000)
+  targetValue?: number;
+
+  @ApiPropertyOptional({ example: 'páginas' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  unit?: string;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100000)
+  stepValue?: number;
+
+  @ApiPropertyOptional({ example: 'Aprendizaje' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  category?: string;
 }

@@ -10,22 +10,26 @@ import {
   ActivityStatus,
   ActivityType,
   RecurrencePattern,
+  TrackingMode,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateActivityDto } from './dto/create-activity.dto';
 import { FilterActivitiesDto } from './dto/filter-activities.dto';
 import { UpdateActivityDto } from './dto/update-activity.dto';
+import { UpdateProgressDto } from './dto/update-progress.dto';
 import {
   calculateLevel,
   calculateNextDueDate,
   computeCompletionRewards,
   evaluateActivityStatus,
   evaluateAutoUnlocks,
+  evaluateCounterProgress,
   evaluateStreak,
   formatUserProfile,
   map,
   pipe,
   resolveSafeActivityRewards,
+  rollCriticalBonus,
   toUtcDayString,
 } from '../common/fp';
 
@@ -57,7 +61,7 @@ export class ActivitiesService {
   }
 
   /**
-   * Create a single or recurring activity (individual or project-bound)
+   * Create a single or recurring activity (project-bound or independent quantitative/checklist)
    */
   async createActivity(userId: string, dto: CreateActivityDto) {
     if (dto.projectId) {
@@ -92,6 +96,20 @@ export class ActivitiesService {
           );
         }
       }
+    } else if (dto.assigneeId && dto.assigneeId !== userId) {
+      throw new BadRequestException(
+        'Las actividades independientes solo pueden asignarse a ti mismo',
+      );
+    }
+
+    const effectiveTrackingMode = dto.trackingMode ?? TrackingMode.CHECKLIST;
+    if (
+      effectiveTrackingMode === TrackingMode.COUNTER &&
+      (dto.targetValue == null || dto.targetValue < 1)
+    ) {
+      throw new BadRequestException(
+        'Debes indicar un targetValue mayor o igual a 1 cuando trackingMode es COUNTER',
+      );
     }
 
     // Anti-cheat pure calculation & clamping of XP and Coin rewards per priority ceiling
@@ -113,6 +131,15 @@ export class ActivitiesService {
         xpReward,
         coinReward,
         dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+        trackingMode: effectiveTrackingMode,
+        targetValue:
+          effectiveTrackingMode === TrackingMode.COUNTER
+            ? dto.targetValue
+            : (dto.targetValue ?? null),
+        currentValue: 0,
+        unit: dto.unit ?? null,
+        stepValue: dto.stepValue ?? 1,
+        category: dto.category ?? null,
         projectId: dto.projectId || null,
         creatorId: userId,
         assigneeId: dto.assigneeId || null,
@@ -319,6 +346,18 @@ export class ActivitiesService {
       safeCoinReward = clamped.coinReward;
     }
 
+    const effectiveTrackingMode = dto.trackingMode ?? activity.trackingMode;
+    const effectiveTargetValue =
+      dto.targetValue !== undefined ? dto.targetValue : activity.targetValue;
+    if (
+      effectiveTrackingMode === TrackingMode.COUNTER &&
+      (effectiveTargetValue == null || effectiveTargetValue < 1)
+    ) {
+      throw new BadRequestException(
+        'Debes indicar un targetValue mayor o igual a 1 cuando trackingMode es COUNTER',
+      );
+    }
+
     const updated = await this.prisma.activity.update({
       where: { id: activityId },
       data: {
@@ -333,6 +372,11 @@ export class ActivitiesService {
         coinReward: safeCoinReward,
         dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
         assigneeId: dto.assigneeId,
+        trackingMode: dto.trackingMode,
+        targetValue: dto.targetValue,
+        unit: dto.unit,
+        stepValue: dto.stepValue,
+        category: dto.category,
       },
       include: {
         creator: {
@@ -387,11 +431,355 @@ export class ActivitiesService {
   }
 
   /**
+   * Shared transactional completion flow (used by both completeActivity and updateCounterProgress)
+   */
+  private async executeCompletionInTransaction(
+    tx: any,
+    activity: any,
+    userId: string,
+    options?: { milestoneBonusXp?: number; isCounter?: boolean },
+  ) {
+    if (activity.type === 'SINGLE' && activity.status === 'COMPLETED') {
+      throw new BadRequestException('Esta actividad única ya fue completada');
+    }
+
+    const now = new Date();
+
+    // Anti-farming cooldown for RECURRING activities: prevent multiple completions on the same UTC cycle day
+    if (activity.type === 'RECURRING') {
+      const lastSameActivityLog = await tx.activityLog.findFirst({
+        where: {
+          activityId: activity.id,
+          userId,
+        },
+        orderBy: { completedAt: 'desc' },
+      });
+
+      if (
+        lastSameActivityLog &&
+        toUtcDayString(new Date(lastSameActivityLog.completedAt)) ===
+          toUtcDayString(now)
+      ) {
+        throw new ConflictException(
+          'Esta actividad recurrente ya fue completada en el ciclo actual',
+        );
+      }
+    }
+
+    const user = await tx.user.findUnique({
+      where: { id: userId },
+    });
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    // 2. Fetch last completed log for streak calculation (also respecting GABA Rest Shield)
+    const lastLog = await tx.activityLog.findFirst({
+      where: { userId },
+      orderBy: { completedAt: 'desc' },
+    });
+
+    const lastLogDate = lastLog ? lastLog.completedAt : null;
+    const lastRestShieldDate = user.lastRestShieldUsedAt ?? null;
+    const effectiveLastActivityDate =
+      lastRestShieldDate && (!lastLogDate || lastRestShieldDate > lastLogDate)
+        ? lastRestShieldDate
+        : lastLogDate;
+
+    // 3. Pure streak calculation
+    const streakResult = evaluateStreak(
+      user.currentStreak,
+      user.longestStreak,
+      effectiveLastActivityDate,
+      now,
+    );
+
+    // 4. Pure completion rewards calculation with streak multiplier + Dopamine variable critical bonus
+    const rewardsResult = computeCompletionRewards(
+      activity.xpReward,
+      activity.coinReward,
+      streakResult.newStreak,
+    );
+
+    const critical = rollCriticalBonus(
+      rewardsResult.xpEarned,
+      rewardsResult.coinsEarned,
+      Math.random(),
+    );
+
+    const milestoneBonusXp = options?.milestoneBonusXp ?? 0;
+    const totalXpEarned =
+      rewardsResult.xpEarned + critical.bonusXp + milestoneBonusXp;
+    const totalCoinsEarned = rewardsResult.coinsEarned + critical.bonusCoins;
+
+    // 5. Create immutable ActivityLog
+    const log = await tx.activityLog.create({
+      data: {
+        activityId: activity.id,
+        userId: user.id,
+        completedAt: now,
+        xpEarned: totalXpEarned,
+        coinsEarned: totalCoinsEarned,
+        streakBonusApplied: rewardsResult.streakBonusApplied,
+      },
+    });
+
+    // 6. Update Activity state according to SINGLE or RECURRING (and counter reset/cap if COUNTER)
+    const isCounter = Boolean(options?.isCounter);
+    let updatedActivity: any;
+    if (activity.type === 'SINGLE') {
+      updatedActivity = await tx.activity.update({
+        where: { id: activity.id },
+        data: {
+          status: 'COMPLETED',
+          ...(isCounter && activity.targetValue != null
+            ? { currentValue: activity.targetValue }
+            : {}),
+        },
+      });
+    } else {
+      // RECURRING: calculate next cycle due date, keep status PENDING (and reset counter to 0)
+      const nextDueDate = calculateNextDueDate(
+        activity.dueDate || now,
+        activity.recurrence,
+        activity.recurrenceInterval,
+      );
+
+      updatedActivity = await tx.activity.update({
+        where: { id: activity.id },
+        data: {
+          dueDate: nextDueDate,
+          status: 'PENDING',
+          ...(isCounter ? { currentValue: 0 } : {}),
+        },
+      });
+    }
+
+    // 7. Update User stats
+    const newXp = user.xp + totalXpEarned;
+    const newCoins = user.coins + totalCoinsEarned;
+    const previousLevel = user.level;
+    const newLevel = calculateLevel(newXp);
+    const levelUp = newLevel > previousLevel;
+
+    const updatedUser = await tx.user.update({
+      where: { id: user.id },
+      data: {
+        xp: newXp,
+        coins: newCoins,
+        level: newLevel,
+        currentStreak: streakResult.newStreak,
+        longestStreak: streakResult.newLongestStreak,
+      },
+      include: {
+        equippedTheme: true,
+        equippedMedal: true,
+        equippedFrame: true,
+        equippedTitle: true,
+      },
+    });
+
+    // 8. Evaluate and award auto-unlocked medals
+    const totalCompletedActivities = await tx.activityLog.count({
+      where: { userId: user.id },
+    });
+
+    const teamActivitiesCompleted = await tx.activityLog.count({
+      where: {
+        userId: user.id,
+        activity: {
+          projectId: { not: null },
+        },
+      },
+    });
+
+    const catalog = await tx.gamificationItem.findMany();
+    const currentUnlocks = await tx.userUnlock.findMany({
+      where: { userId: user.id },
+    });
+    const currentUnlockedIds = currentUnlocks.map((u: any) => u.itemId);
+
+    const newlyUnlocked = evaluateAutoUnlocks(
+      {
+        level: newLevel,
+        currentStreak: streakResult.newStreak,
+        totalCompletedActivities,
+        teamActivitiesCompleted,
+      },
+      catalog,
+      currentUnlockedIds,
+    );
+
+    for (const item of newlyUnlocked) {
+      await tx.userUnlock.create({
+        data: {
+          userId: user.id,
+          itemId: item.id,
+        },
+      });
+    }
+
+    const formattedUser = formatUserProfile(updatedUser);
+
+    const rewardPayload = {
+      xpEarned: totalXpEarned,
+      coinsEarned: totalCoinsEarned,
+      xpGained: totalXpEarned,
+      coinsGained: totalCoinsEarned,
+      streakBonusApplied: rewardsResult.streakBonusApplied,
+      streakBonusMultiplier: rewardsResult.streakBonusMultiplier,
+      isCriticalBonus: critical.isCritical,
+      criticalBonusXp: critical.bonusXp,
+      criticalBonusCoins: critical.bonusCoins,
+      milestoneBonusXp,
+      newLevel,
+      previousLevel,
+      leveledUp: levelUp,
+      newTotalXp: updatedUser.xp,
+      newCoins: updatedUser.coins,
+      streakDays: streakResult.newStreak,
+      currentStreak: streakResult.newStreak,
+    };
+
+    return {
+      activity: updatedActivity,
+      log,
+      rewards: rewardPayload,
+      reward: rewardPayload,
+      isCriticalBonus: critical.isCritical,
+      criticalBonusXp: critical.bonusXp,
+      criticalBonusCoins: critical.bonusCoins,
+      levelUp,
+      leveledUp: levelUp,
+      previousLevel,
+      newLevel,
+      newlyUnlockedItems: newlyUnlocked,
+      updatedUser: formattedUser,
+      userStats: formattedUser.stats,
+      updatedStats: {
+        ...formattedUser.stats,
+      },
+    };
+  }
+
+  /**
+   * Update quantitative counter progress with micro-milestones and atomic completion
+   */
+  async updateCounterProgress(
+    userId: string,
+    activityId: string,
+    dto: UpdateProgressDto,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const activity = await tx.activity.findUnique({
+        where: { id: activityId },
+        include: {
+          project: {
+            include: { members: true },
+          },
+        },
+      });
+
+      if (!activity) {
+        throw new NotFoundException(`Activity '${activityId}' not found`);
+      }
+
+      this.assertActivityAccess(activity, userId);
+
+      if (
+        activity.trackingMode !== TrackingMode.COUNTER ||
+        activity.targetValue == null ||
+        activity.targetValue <= 0
+      ) {
+        throw new BadRequestException(
+          'Esta actividad no está configurada en modo contador (COUNTER)',
+        );
+      }
+
+      if (
+        activity.type === ActivityType.SINGLE &&
+        activity.status === ActivityStatus.COMPLETED
+      ) {
+        throw new BadRequestException('Esta actividad única ya fue completada');
+      }
+
+      const progress = evaluateCounterProgress(
+        activity.currentValue,
+        dto.delta,
+        activity.targetValue,
+      );
+
+      if (!progress.isCompleted) {
+        const nextStatus =
+          activity.status === ActivityStatus.PENDING ||
+          activity.status === ActivityStatus.IN_PROGRESS
+            ? progress.nextValue > 0
+              ? ActivityStatus.IN_PROGRESS
+              : ActivityStatus.PENDING
+            : activity.status;
+
+        const updatedActivity = await tx.activity.update({
+          where: { id: activity.id },
+          data: {
+            currentValue: progress.nextValue,
+            status: nextStatus,
+          },
+        });
+
+        if (progress.milestoneBonusXp > 0) {
+          const user = await tx.user.findUnique({
+            where: { id: userId },
+          });
+
+          if (!user) {
+            throw new NotFoundException('User not found');
+          }
+
+          const newXp = user.xp + progress.milestoneBonusXp;
+          const newLevel = calculateLevel(newXp);
+
+          await tx.user.update({
+            where: { id: userId },
+            data: {
+              xp: newXp,
+              level: newLevel,
+            },
+          });
+        }
+
+        return {
+          activity: updatedActivity,
+          progress,
+          milestoneBonusXp: progress.milestoneBonusXp,
+          completedResult: null,
+        };
+      }
+
+      const completedResult = await this.executeCompletionInTransaction(
+        tx,
+        activity,
+        userId,
+        {
+          milestoneBonusXp: progress.milestoneBonusXp,
+          isCounter: true,
+        },
+      );
+
+      return {
+        activity: completedResult.activity,
+        progress,
+        milestoneBonusXp: progress.milestoneBonusXp,
+        completedResult,
+      };
+    });
+  }
+
+  /**
    * Star Endpoint: Complete an activity with atomic gamification calculation
    */
   async completeActivity(activityId: string, userId: string) {
     return this.prisma.$transaction(async (tx) => {
-      // 1. Fetch activity and user
       const activity = await tx.activity.findUnique({
         where: { id: activityId },
         include: {
@@ -408,198 +796,9 @@ export class ActivitiesService {
       // Strict IDOR check: must be creator, assignee, or active project member
       this.assertActivityAccess(activity, userId);
 
-      if (activity.type === 'SINGLE' && activity.status === 'COMPLETED') {
-        throw new BadRequestException('Esta actividad única ya fue completada');
-      }
-
-      const now = new Date();
-
-      // Anti-farming cooldown for RECURRING activities: prevent multiple completions on the same UTC cycle day
-      if (activity.type === 'RECURRING') {
-        const lastSameActivityLog = await tx.activityLog.findFirst({
-          where: {
-            activityId: activity.id,
-            userId,
-          },
-          orderBy: { completedAt: 'desc' },
-        });
-
-        if (
-          lastSameActivityLog &&
-          toUtcDayString(new Date(lastSameActivityLog.completedAt)) ===
-            toUtcDayString(now)
-        ) {
-          throw new ConflictException(
-            'Esta actividad recurrente ya fue completada en el ciclo actual',
-          );
-        }
-      }
-
-      const user = await tx.user.findUnique({
-        where: { id: userId },
+      return this.executeCompletionInTransaction(tx, activity, userId, {
+        isCounter: activity.trackingMode === TrackingMode.COUNTER,
       });
-
-      if (!user) {
-        throw new NotFoundException('User not found');
-      }
-
-      // 2. Fetch last completed log for streak calculation
-      const lastLog = await tx.activityLog.findFirst({
-        where: { userId },
-        orderBy: { completedAt: 'desc' },
-      });
-
-      // 3. Pure streak calculation
-      const streakResult = evaluateStreak(
-        user.currentStreak,
-        user.longestStreak,
-        lastLog ? lastLog.completedAt : null,
-        now,
-      );
-
-      // 4. Pure completion rewards calculation with streak multiplier
-      const rewardsResult = computeCompletionRewards(
-        activity.xpReward,
-        activity.coinReward,
-        streakResult.newStreak,
-      );
-
-      // 5. Create immutable ActivityLog
-      const log = await tx.activityLog.create({
-        data: {
-          activityId: activity.id,
-          userId: user.id,
-          completedAt: now,
-          xpEarned: rewardsResult.xpEarned,
-          coinsEarned: rewardsResult.coinsEarned,
-          streakBonusApplied: rewardsResult.streakBonusApplied,
-        },
-      });
-
-      // 6. Update Activity state according to SINGLE or RECURRING
-      let updatedActivity: any;
-      if (activity.type === 'SINGLE') {
-        updatedActivity = await tx.activity.update({
-          where: { id: activity.id },
-          data: {
-            status: 'COMPLETED',
-          },
-        });
-      } else {
-        // RECURRING: calculate next cycle due date, keep status PENDING
-        const nextDueDate = calculateNextDueDate(
-          activity.dueDate || now,
-          activity.recurrence,
-          activity.recurrenceInterval,
-        );
-
-        updatedActivity = await tx.activity.update({
-          where: { id: activity.id },
-          data: {
-            dueDate: nextDueDate,
-            status: 'PENDING',
-          },
-        });
-      }
-
-      // 7. Update User stats
-      const newXp = user.xp + rewardsResult.xpEarned;
-      const newCoins = user.coins + rewardsResult.coinsEarned;
-      const previousLevel = user.level;
-      const newLevel = calculateLevel(newXp);
-      const levelUp = newLevel > previousLevel;
-
-      const updatedUser = await tx.user.update({
-        where: { id: user.id },
-        data: {
-          xp: newXp,
-          coins: newCoins,
-          level: newLevel,
-          currentStreak: streakResult.newStreak,
-          longestStreak: streakResult.newLongestStreak,
-        },
-        include: {
-          equippedTheme: true,
-          equippedMedal: true,
-          equippedFrame: true,
-          equippedTitle: true,
-        },
-      });
-
-      // 8. Evaluate and award auto-unlocked medals
-      const totalCompletedActivities = await tx.activityLog.count({
-        where: { userId: user.id },
-      });
-
-      const teamActivitiesCompleted = await tx.activityLog.count({
-        where: {
-          userId: user.id,
-          activity: {
-            projectId: { not: null },
-          },
-        },
-      });
-
-      const catalog = await tx.gamificationItem.findMany();
-      const currentUnlocks = await tx.userUnlock.findMany({
-        where: { userId: user.id },
-      });
-      const currentUnlockedIds = currentUnlocks.map((u) => u.itemId);
-
-      const newlyUnlocked = evaluateAutoUnlocks(
-        {
-          level: newLevel,
-          currentStreak: streakResult.newStreak,
-          totalCompletedActivities,
-          teamActivitiesCompleted,
-        },
-        catalog,
-        currentUnlockedIds,
-      );
-
-      for (const item of newlyUnlocked) {
-        await tx.userUnlock.create({
-          data: {
-            userId: user.id,
-            itemId: item.id,
-          },
-        });
-      }
-
-      const formattedUser = formatUserProfile(updatedUser);
-
-      const rewardPayload = {
-        xpEarned: rewardsResult.xpEarned,
-        coinsEarned: rewardsResult.coinsEarned,
-        xpGained: rewardsResult.xpEarned,
-        coinsGained: rewardsResult.coinsEarned,
-        streakBonusApplied: rewardsResult.streakBonusApplied,
-        streakBonusMultiplier: rewardsResult.streakBonusMultiplier,
-        newLevel,
-        previousLevel,
-        leveledUp: levelUp,
-        newTotalXp: updatedUser.xp,
-        newCoins: updatedUser.coins,
-        streakDays: streakResult.newStreak,
-        currentStreak: streakResult.newStreak,
-      };
-
-      return {
-        activity: updatedActivity,
-        log,
-        rewards: rewardPayload,
-        reward: rewardPayload,
-        levelUp,
-        leveledUp: levelUp,
-        previousLevel,
-        newLevel,
-        newlyUnlockedItems: newlyUnlocked,
-        updatedUser: formattedUser,
-        userStats: formattedUser.stats,
-        updatedStats: {
-          ...formattedUser.stats,
-        },
-      };
     });
   }
 }

@@ -9,6 +9,7 @@ import { RewardType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EquipItemDto } from './dto/equip-item.dto';
 import {
+  assignLeagueAndRival,
   canPurchaseItem,
   formatUserProfile,
   isErr,
@@ -399,30 +400,91 @@ export class GamificationService implements OnModuleInit {
   }
 
   /**
-   * Leaderboard (global or project-filtered with membership privacy check)
+   * Competitive Leaderboard with leagues & rival standing (all-time or weekly, global or project-filtered)
    */
-  async getLeaderboard(projectId?: string, requesterUserId?: string) {
+  async getLeaderboard(
+    currentUserId: string,
+    projectId?: string,
+    period: 'all' | 'weekly' = 'all',
+  ) {
+    const effectivePeriod: 'all' | 'weekly' =
+      period === 'weekly' ? 'weekly' : 'all';
     const whereClause: any = {};
 
     if (projectId) {
-      if (requesterUserId) {
-        const membership = await this.prisma.projectMember.findUnique({
-          where: {
-            projectId_userId: {
-              projectId,
-              userId: requesterUserId,
-            },
+      const membership = await this.prisma.projectMember.findUnique({
+        where: {
+          projectId_userId: {
+            projectId,
+            userId: currentUserId,
           },
-        });
-        if (!membership) {
-          throw new ForbiddenException(
-            'You must be a member of this project to view its leaderboard',
-          );
-        }
+        },
+      });
+      if (!membership) {
+        throw new ForbiddenException(
+          'You must be a member of this project to view its leaderboard',
+        );
       }
 
       whereClause.memberships = {
         some: { projectId },
+      };
+    }
+
+    if (effectivePeriod === 'weekly') {
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+      const users = await this.prisma.user.findMany({
+        where: whereClause,
+        include: {
+          equippedTheme: true,
+          equippedMedal: true,
+          equippedFrame: true,
+          equippedTitle: true,
+        },
+        take: 50,
+      });
+
+      const userIds = users.map((u) => u.id);
+      const weeklyLogs =
+        userIds.length > 0
+          ? await this.prisma.activityLog.groupBy({
+              by: ['userId'],
+              where: {
+                userId: { in: userIds },
+                completedAt: { gte: sevenDaysAgo },
+              },
+              _sum: {
+                xpEarned: true,
+              },
+            })
+          : [];
+
+      const weeklyXpByUser = new Map<string, number>(
+        weeklyLogs.map((row) => [row.userId, row._sum.xpEarned ?? 0]),
+      );
+
+      const rawEntries = users.map((user) => ({
+        userId: user.id,
+        id: user.id,
+        username: user.username,
+        avatarUrl: user.avatarUrl,
+        level: user.level,
+        xp: weeklyXpByUser.get(user.id) ?? 0,
+        currentStreak: user.currentStreak,
+        longestStreak: user.longestStreak,
+        equippedTheme: user.equippedTheme,
+        equippedMedal: user.equippedMedal,
+        equippedFrame: user.equippedFrame,
+        equippedTitle: user.equippedTitle,
+      }));
+
+      const ranked = assignLeagueAndRival(rawEntries, currentUserId);
+
+      return {
+        period: effectivePeriod,
+        entries: ranked.entries,
+        myStanding: ranked.myStanding,
       };
     }
 
@@ -438,8 +500,8 @@ export class GamificationService implements OnModuleInit {
       take: 50,
     });
 
-    return users.map((user, index) => ({
-      rank: index + 1,
+    const rawEntries = users.map((user) => ({
+      userId: user.id,
       id: user.id,
       username: user.username,
       avatarUrl: user.avatarUrl,
@@ -452,5 +514,13 @@ export class GamificationService implements OnModuleInit {
       equippedFrame: user.equippedFrame,
       equippedTitle: user.equippedTitle,
     }));
+
+    const ranked = assignLeagueAndRival(rawEntries, currentUserId);
+
+    return {
+      period: effectivePeriod,
+      entries: ranked.entries,
+      myStanding: ranked.myStanding,
+    };
   }
 }

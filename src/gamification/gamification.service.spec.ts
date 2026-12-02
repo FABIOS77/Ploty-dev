@@ -55,6 +55,9 @@ describe('GamificationService Unit Tests', () => {
       projectMember: {
         findUnique: jest.fn(),
       },
+      activityLog: {
+        groupBy: jest.fn(),
+      },
       $transaction: jest.fn().mockImplementation(async (callback) => {
         return callback(prisma);
       }),
@@ -250,13 +253,137 @@ describe('GamificationService Unit Tests', () => {
     });
   });
 
-  describe('getLeaderboard privacy', () => {
+  describe('getLeaderboard (competitive leagues & periods)', () => {
     it('should forbid viewing project leaderboard if requester is not a member', async () => {
       prisma.projectMember.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.getLeaderboard('proj-secret-1', 'outsider-user'),
+        service.getLeaderboard('outsider-user', 'proj-secret-1', 'all'),
       ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should return all-time leaderboard with league tiers, ranks, and current user standing with rival', async () => {
+      prisma.user.findMany.mockResolvedValue([
+        {
+          id: 'user-legend',
+          username: 'legend_dev',
+          avatarUrl: null,
+          level: 10,
+          xp: 1800,
+          currentStreak: 12,
+          longestStreak: 15,
+          equippedTheme: null,
+          equippedMedal: null,
+          equippedFrame: null,
+          equippedTitle: null,
+        },
+        {
+          id: 'user-1',
+          username: 'gamer_one',
+          avatarUrl: null,
+          level: 5,
+          xp: 600,
+          currentStreak: 4,
+          longestStreak: 5,
+          equippedTheme: null,
+          equippedMedal: null,
+          equippedFrame: null,
+          equippedTitle: null,
+        },
+        {
+          id: 'user-bronze',
+          username: 'rookie',
+          avatarUrl: null,
+          level: 1,
+          xp: 50,
+          currentStreak: 1,
+          longestStreak: 1,
+          equippedTheme: null,
+          equippedMedal: null,
+          equippedFrame: null,
+          equippedTitle: null,
+        },
+      ]);
+
+      const result = await service.getLeaderboard('user-1', undefined, 'all');
+
+      expect(result.period).toBe('all');
+      expect(result.entries).toHaveLength(3);
+      expect(result.entries[0].league).toBe('LEGEND');
+      expect(result.entries[0].rank).toBe(1);
+      expect(result.entries[0].isTopThree).toBe(true);
+      expect(result.entries[1].league).toBe('GOLD');
+      expect(result.entries[2].league).toBe('BRONZE');
+      expect(result.myStanding).toEqual({
+        rank: 2,
+        league: 'GOLD',
+        xp: 600,
+        xpToNextRank: 1200,
+        rivalUsername: 'legend_dev',
+      });
+    });
+
+    it('should aggregate last 7 days XP for weekly leaderboard period and assign leagues', async () => {
+      prisma.projectMember.findUnique.mockResolvedValue({
+        projectId: 'proj-1',
+        userId: 'user-1',
+        role: 'MEMBER',
+      });
+      prisma.user.findMany.mockResolvedValue([
+        {
+          id: 'user-1',
+          username: 'gamer_one',
+          avatarUrl: null,
+          level: 5,
+          xp: 2000,
+          currentStreak: 4,
+          longestStreak: 5,
+          equippedTheme: null,
+          equippedMedal: null,
+          equippedFrame: null,
+          equippedTitle: null,
+        },
+        {
+          id: 'user-2',
+          username: 'weekly_champ',
+          avatarUrl: null,
+          level: 3,
+          xp: 500,
+          currentStreak: 7,
+          longestStreak: 7,
+          equippedTheme: null,
+          equippedMedal: null,
+          equippedFrame: null,
+          equippedTitle: null,
+        },
+      ]);
+      prisma.activityLog.groupBy.mockResolvedValue([
+        { userId: 'user-1', _sum: { xpEarned: 180 } },
+        { userId: 'user-2', _sum: { xpEarned: 520 } },
+      ]);
+
+      const result = await service.getLeaderboard('user-1', 'proj-1', 'weekly');
+
+      expect(result.period).toBe('weekly');
+      expect(prisma.activityLog.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          by: ['userId'],
+          _sum: { xpEarned: true },
+        }),
+      );
+      expect(result.entries[0].userId).toBe('user-2');
+      expect(result.entries[0].xp).toBe(520);
+      expect(result.entries[0].league).toBe('GOLD');
+      expect(result.entries[1].userId).toBe('user-1');
+      expect(result.entries[1].xp).toBe(180);
+      expect(result.entries[1].league).toBe('SILVER');
+      expect(result.myStanding).toEqual({
+        rank: 2,
+        league: 'SILVER',
+        xp: 180,
+        xpToNextRank: 340,
+        rivalUsername: 'weekly_champ',
+      });
     });
   });
 });
