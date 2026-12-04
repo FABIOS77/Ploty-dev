@@ -19,7 +19,7 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('🌱 Starting idempotent Ploty Demo Seed...');
 
-  // 1. Seed full Gamification Catalog (5 Themes, 4 Medals, 2 Frames, 2 Titles)
+  // 1. Seed full Gamification Catalog (7 Themes, 4 Medals, 2 Frames, 2 Titles)
   const catalogItems = [
     {
       code: 'THEME_DEFAULT',
@@ -94,6 +94,44 @@ async function main() {
         backgroundColor: '#06140E',
         accentColor: '#34D399',
         glowEffect: true,
+      },
+    },
+    {
+      code: 'THEME_CRIMSON_RUBY',
+      name: 'Crimson Ruby Executive',
+      description:
+        'Elegancia en negro obsidiana con destellos rojo rubí y detalles oro champán.',
+      type: RewardType.THEME,
+      unlockLevel: 1,
+      costCoins: 120,
+      metadata: {
+        primaryColor: '#E11D48',
+        backgroundColor: '#0D0608',
+        surfaceColor: '#180B0F',
+        accentColor: '#F59E0B',
+        textColor: '#FFF1F2',
+        glowEffect: true,
+        icon: 'solar:crown-star-bold-duotone',
+        palette: ['#0D0608', '#180B0F', '#E11D48', '#F59E0B', '#FFF1F2'],
+      },
+    },
+    {
+      code: 'THEME_ROYAL_EMERALD',
+      name: 'Royal Emerald & Amber',
+      description:
+        'Tonos esmeralda joya con contraste cálido ámbar y dorado de alta legibilidad.',
+      type: RewardType.THEME,
+      unlockLevel: 1,
+      costCoins: 140,
+      metadata: {
+        primaryColor: '#10B981',
+        backgroundColor: '#050D0B',
+        surfaceColor: '#0B1915',
+        accentColor: '#F59E0B',
+        textColor: '#ECFDF5',
+        glowEffect: true,
+        icon: 'solar:diamond-bold-duotone',
+        palette: ['#050D0B', '#0B1915', '#10B981', '#F59E0B', '#ECFDF5'],
       },
     },
     // Medals
