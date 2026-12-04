@@ -19,7 +19,7 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('🌱 Starting idempotent Ploty Demo Seed...');
 
-  // 1. Seed full Gamification Catalog (7 Themes, 4 Medals, 2 Frames, 2 Titles)
+  // 1. Seed full Gamification Catalog (8 Themes, 4 Medals, 2 Frames, 2 Titles)
   const catalogItems = [
     {
       code: 'THEME_DEFAULT',
@@ -132,6 +132,25 @@ async function main() {
         glowEffect: true,
         icon: 'solar:diamond-bold-duotone',
         palette: ['#050D0B', '#0B1915', '#10B981', '#F59E0B', '#ECFDF5'],
+      },
+    },
+    {
+      code: 'THEME_AMETHYST_AURA',
+      name: 'Amethyst Aura Executive',
+      description:
+        'Base obsidiana ciruela con destellos violeta amatista y contraste turquesa menta de alta legibilidad.',
+      type: RewardType.THEME,
+      unlockLevel: 1,
+      costCoins: 160,
+      metadata: {
+        primaryColor: '#A855F7',
+        backgroundColor: '#0A0612',
+        surfaceColor: '#130C21',
+        accentColor: '#2DD4BF',
+        textColor: '#F5F3FF',
+        glowEffect: true,
+        icon: 'solar:magic-stick-3-bold-duotone',
+        palette: ['#0A0612', '#130C21', '#A855F7', '#2DD4BF', '#F5F3FF'],
       },
     },
     // Medals
